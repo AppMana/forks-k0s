@@ -150,7 +150,7 @@ func (t *traefik) getAPIServerAddress() (*k0snet.HostPort, error) {
 	return k0snet.NewHostPort(t.config.bindIP.String(), t.config.apiServerBindPort)
 }
 
-func (t *traefik) updateAPIServers(apiServers []k0snet.HostPort) error {
+func (t *traefik) updateAPIServers(_ context.Context, apiServers []k0snet.HostPort) error {
 	if t.config == nil {
 		return errors.New("not yet started")
 	}

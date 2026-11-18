@@ -99,7 +99,7 @@ type backend interface {
 	start(ctx context.Context, profile workerconfig.Profile, apiServers []k0snet.HostPort) error
 
 	getAPIServerAddress() (*k0snet.HostPort, error)
-	updateAPIServers([]k0snet.HostPort) error
+	updateAPIServers(context.Context, []k0snet.HostPort) error
 
 	stop()
 }
@@ -360,7 +360,7 @@ func (r *Reconciler) runReconcileLoop(ctx context.Context) {
 			continue
 		}
 
-		if err := r.loadBalancer.updateAPIServers(desiredAPIServers); err != nil {
+		if err := r.loadBalancer.updateAPIServers(ctx, desiredAPIServers); err != nil {
 			r.log.WithError(err).Error("Failed to update API server addresses")
 		} else {
 			actualAPIServers = desiredAPIServers

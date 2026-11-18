@@ -4,6 +4,7 @@
 package nllb
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -12,13 +13,41 @@ import (
 	"testing"
 
 	k0snet "github.com/k0sproject/k0s/internal/pkg/net"
+	"github.com/k0sproject/k0s/pkg/component/worker"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/util/jsonpath"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/yaml"
 )
+
+func TestEnvoyRollsOnlyWhenAPIServerIsRemoved(t *testing.T) {
+	one, err := k0snet.ParseHostPort("one:6443")
+	require.NoError(t, err)
+	two, err := k0snet.ParseHostPort("two:6443")
+	require.NoError(t, err)
+	var rolls []string
+	proxy := envoyProxy{
+		config: &envoyConfig{
+			envoyParams:      envoyParams{configDir: t.TempDir(), bindIP: net.IPv4(127, 0, 0, 1)},
+			envoyFilesParams: envoyFilesParams{apiServers: []k0snet.HostPort{*one}},
+		},
+		setManifest: func(_ context.Context, _ worker.StaticPod, manifest *corev1.Pod) error {
+			rolls = append(rolls, manifest.Annotations["k0sproject.io/nllb-backend-removal"])
+			return nil
+		},
+	}
+	for range 2 {
+		require.NoError(t, proxy.updateAPIServers(t.Context(), []k0snet.HostPort{*one, *two}))
+		require.NoError(t, proxy.updateAPIServers(t.Context(), []k0snet.HostPort{*one}))
+	}
+	require.Len(t, rolls, 2)
+	assert.NotEmpty(t, rolls[0])
+	assert.NotEmpty(t, rolls[1])
+	assert.NotEqual(t, rolls[0], rolls[1])
+}
 
 func TestWriteEnvoyConfigFiles(t *testing.T) {
 	for _, test := range []struct {

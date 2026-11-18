@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"text/template"
 
 	"github.com/k0sproject/k0s/internal/pkg/dir"
@@ -24,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/utils/ptr"
 
 	"github.com/sirupsen/logrus"
@@ -169,12 +171,31 @@ func (e *envoyProxy) getAPIServerAddress() (*k0snet.HostPort, error) {
 	return k0snet.NewHostPort(e.config.bindIP.String(), e.config.apiServerBindPort)
 }
 
-func (e *envoyProxy) updateAPIServers(apiServers []k0snet.HostPort) error {
+func (e *envoyProxy) updateAPIServers(ctx context.Context, apiServers []k0snet.HostPort) error {
 	if e.config == nil {
 		return errors.New("not yet started")
 	}
+	files := e.config.envoyFilesParams
+	files.apiServers = apiServers
+	if err := writeEnvoyConfigFiles(&e.config.envoyParams, &files); err != nil {
+		return err
+	}
+
+	// Updating CDS steers new connections away from a removed API server,
+	// but existing TCP streams can remain open if its listener still works.
+	// Roll just the local proxy on removal so those clients reconnect.
+	if slices.ContainsFunc(e.config.apiServers, func(server k0snet.HostPort) bool {
+		return !slices.Contains(apiServers, server)
+	}) {
+		manifest := makePodManifest(&e.config.envoyParams, &e.config.envoyPodParams)
+		manifest.Annotations = map[string]string{"k0sproject.io/nllb-backend-removal": string(uuid.NewUUID())}
+		if err := e.setManifest(ctx, e.pod, manifest); err != nil {
+			return fmt.Errorf("failed to roll Envoy after API server removal: %w", err)
+		}
+	}
+
 	e.config.apiServers = apiServers
-	return writeEnvoyConfigFiles(&e.config.envoyParams, &e.config.envoyFilesParams)
+	return nil
 }
 
 func (e *envoyProxy) stop() {

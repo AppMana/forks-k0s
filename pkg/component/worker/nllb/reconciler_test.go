@@ -789,7 +789,7 @@ func (m *backendMock) stop() {
 	m.Called()
 }
 
-func (m *backendMock) updateAPIServers(apiServers []internalnet.HostPort) error {
+func (m *backendMock) updateAPIServers(_ context.Context, apiServers []internalnet.HostPort) error {
 	args := m.Called(apiServers)
 	return args.Error(0)
 }
