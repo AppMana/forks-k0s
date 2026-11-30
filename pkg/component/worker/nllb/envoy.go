@@ -188,7 +188,10 @@ func (e *envoyProxy) updateAPIServers(ctx context.Context, apiServers []k0snet.H
 		return !slices.Contains(apiServers, server)
 	}) {
 		manifest := makePodManifest(&e.config.envoyParams, &e.config.envoyPodParams)
-		manifest.Annotations = map[string]string{"k0sproject.io/nllb-backend-removal": string(uuid.NewUUID())}
+		if manifest.Annotations == nil {
+			manifest.Annotations = make(map[string]string, 1)
+		}
+		manifest.Annotations["k0sproject.io/nllb-backend-removal"] = string(uuid.NewUUID())
 		if err := e.setManifest(ctx, e.pod, manifest); err != nil {
 			return fmt.Errorf("failed to roll Envoy after API server removal: %w", err)
 		}

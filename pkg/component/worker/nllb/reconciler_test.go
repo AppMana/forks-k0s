@@ -4,10 +4,15 @@
 package nllb
 
 import (
+	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -652,6 +657,201 @@ func TestReconciler_Patches(t *testing.T) {
 			_ = getEvent(t, client) // Assert that the event has been created
 		})
 	})
+}
+
+type syncRecordingStaticPods struct {
+	worker.StaticPods
+	mu        sync.Mutex
+	manifests []*corev1.Pod
+}
+
+func (s *syncRecordingStaticPods) ClaimStaticPod(namespace, name string) (worker.StaticPod, error) {
+	pod, err := s.StaticPods.ClaimStaticPod(namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	return &syncRecordingStaticPod{StaticPod: pod, parent: s}, nil
+}
+
+func (s *syncRecordingStaticPods) snapshot(t *testing.T) []*corev1.Pod {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*corev1.Pod, len(s.manifests))
+	copy(out, s.manifests)
+	return out
+}
+
+type syncRecordingStaticPod struct {
+	worker.StaticPod
+	parent *syncRecordingStaticPods
+	t      *testing.T
+}
+
+func (p *syncRecordingStaticPod) SetManifest(podResource any) error {
+	if err := p.StaticPod.SetManifest(podResource); err != nil {
+		return err
+	}
+	var decoded corev1.Pod
+	switch v := podResource.(type) {
+	case *corev1.Pod:
+		decoded = *v.DeepCopy()
+	case []byte:
+		if err := yaml.Unmarshal(v, &decoded); err != nil {
+			return err
+		}
+	}
+	p.parent.mu.Lock()
+	p.parent.manifests = append(p.parent.manifests, &decoded)
+	p.parent.mu.Unlock()
+	return nil
+}
+
+func TestReconciler_ReadyzHealthFilter(t *testing.T) {
+	runtimeDir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+
+	var readyStates [3]atomic.Bool
+	readyStates[0].Store(true)
+	readyStates[1].Store(true)
+	readyStates[2].Store(true)
+
+	var caPEM bytes.Buffer
+	var servers []internalnet.HostPort
+	for i := range 3 {
+		idx := i
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/readyz" {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Header.Get("Authorization") != "Bearer probe-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if readyStates[idx].Load() {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("ok"))
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("[-]etcd failed: reason withheld\n"))
+		}))
+		t.Cleanup(srv.Close)
+		require.NoError(t, pem.Encode(&caPEM, &pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+
+		parsed, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		hp, err := internalnet.ParseHostPort(parsed.Host)
+		require.NoError(t, err)
+		servers = append(servers, *hp)
+	}
+	sortedServers := sortHostPorts(servers)
+
+	const clusterName = "test"
+	kubeconfigPath := filepath.Join(t.TempDir(), "kubelet.conf")
+	kubeconfig := clientcmdapi.Config{
+		Clusters: map[string]*clientcmdapi.Cluster{
+			clusterName: {
+				Server:                   "https://" + sortedServers[0].String(),
+				CertificateAuthorityData: caPEM.Bytes(),
+			},
+		},
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{
+			clusterName: {Token: "probe-token"},
+		},
+		Contexts: map[string]*clientcmdapi.Context{
+			clusterName: {Cluster: clusterName, AuthInfo: clusterName},
+		},
+		CurrentContext: clusterName,
+	}
+	require.NoError(t, clientcmd.WriteToFile(kubeconfig, kubeconfigPath))
+
+	staticPods := &syncRecordingStaticPods{StaticPods: worker.NewStaticPods()}
+	envoyCfg := v1beta1.DefaultEnvoyProxy()
+	envoyCfg.Patches = v1beta1.Patches{{
+		Target: v1beta1.PatchTarget{Kind: "Pod", Name: "nllb"},
+		Patch: v1beta1.PatchSpec{
+			Type:    v1beta1.MergePatchType,
+			Content: `{"metadata": {"annotations": {"custom.example.com/keep": "yes"}}}`,
+		},
+	}}
+
+	underTest, err := NewReconciler(
+		&config.CfgVars{
+			DataDir:               t.TempDir(),
+			KubeletAuthConfigPath: kubeconfigPath,
+		},
+		staticPods,
+		t.Name(),
+		workerconfig.Profile{
+			APIServerAddresses: sortedServers,
+			NodeLocalLoadBalancing: &v1beta1.NodeLocalLoadBalancing{
+				Enabled:    true,
+				Type:       v1beta1.NllbTypeEnvoyProxy,
+				EnvoyProxy: envoyCfg,
+			},
+			Konnectivity: workerconfig.Konnectivity{AgentPort: 8132},
+		},
+		"test-node",
+	)
+	require.NoError(t, err)
+	underTest.log = newTestLogger(t)
+	underTest.healthCheckInterval = 25 * time.Millisecond
+	underTest.healthCheckTimeout = 500 * time.Millisecond
+	underTest.clientFromKubeconfig = func(string) (kubernetes.Interface, error) {
+		return fake.NewClientset(), nil
+	}
+
+	ctx := testContext(t)
+	require.NoError(t, underTest.Init(ctx))
+	require.NoError(t, underTest.Start(ctx))
+	t.Cleanup(func() { assert.NoError(t, underTest.Stop()) })
+
+	cdsFile := filepath.Join(runtimeDir, "k0s", "nllb", "envoy", "cds.yaml")
+	readCDS := func() string {
+		data, err := os.ReadFile(cdsFile)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	require.Len(t, staticPods.snapshot(t), 1, "initial provisioning sets manifest once")
+
+	// (a) Mark server[2] unhealthy on /readyz -> filtered from CDS and Envoy pod rolled.
+	unhealthyHostPort := servers[2]
+	readyStates[2].Store(false)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		cds := readCDS()
+		assert.NotContains(c, cds, fmt.Sprintf("port_value: %d", unhealthyHostPort.Port()))
+		assert.Contains(c, cds, fmt.Sprintf("port_value: %d", servers[0].Port()))
+		assert.Contains(c, cds, fmt.Sprintf("port_value: %d", servers[1].Port()))
+		manifests := staticPods.snapshot(t)
+		if assert.Len(c, manifests, 2) {
+			assert.NotEmpty(c, manifests[1].Annotations["k0sproject.io/nllb-backend-removal"])
+			assert.Equal(c, "yes", manifests[1].Annotations["custom.example.com/keep"])
+		}
+	}, 3*time.Second, 15*time.Millisecond)
+
+	// (b) Recover server[2] to 200 ok -> restored in CDS WITHOUT rolling Envoy again.
+	readyStates[2].Store(true)
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		cds := readCDS()
+		assert.Contains(c, cds, fmt.Sprintf("port_value: %d", unhealthyHostPort.Port()))
+		assert.Contains(c, cds, fmt.Sprintf("port_value: %d", servers[0].Port()))
+		assert.Contains(c, cds, fmt.Sprintf("port_value: %d", servers[1].Port()))
+	}, 3*time.Second, 15*time.Millisecond)
+	assert.Len(t, staticPods.snapshot(t), 2, "restoring a healthy API server must not roll Envoy")
+
+	// (c) Mark all 3 servers unhealthy -> fail-open retains all configured servers.
+	readyStates[0].Store(false)
+	readyStates[1].Store(false)
+	readyStates[2].Store(false)
+	time.Sleep(100 * time.Millisecond)
+	cds := readCDS()
+	assert.Contains(t, cds, fmt.Sprintf("port_value: %d", servers[0].Port()))
+	assert.Contains(t, cds, fmt.Sprintf("port_value: %d", servers[1].Port()))
+	assert.Contains(t, cds, fmt.Sprintf("port_value: %d", servers[2].Port()))
+	assert.Len(t, staticPods.snapshot(t), 2, "fail-open must not remove backends or roll Envoy")
 }
 
 // getEvent returns the single event that has been recorded in the default

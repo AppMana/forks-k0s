@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,8 +35,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apitypes "k8s.io/apimachinery/pkg/types"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 
@@ -56,6 +60,11 @@ const containerFileLabel string = "system_u:object_r:container_file_t:s0"
 // when the patches couldn't be applied to the node-local load balancer.
 const eventReasonPatchFailed = "NodeLocalLoadBalancingPatchFailed"
 
+const (
+	defaultAPIServerReadyCheckInterval = 15 * time.Second
+	defaultAPIServerReadyCheckTimeout  = 3 * time.Second
+)
+
 // Reconciler reconciles a static Pod on a worker node that implements
 // node-local load balancing.
 type Reconciler struct {
@@ -71,6 +80,9 @@ type Reconciler struct {
 	patches                    v1beta1.Patches
 
 	clientFromKubeconfig func(kubeconfigPath string) (kubernetes.Interface, error)
+	healthCheckInterval  time.Duration
+	healthCheckTimeout   time.Duration
+	probeAPIServerReady  func(ctx context.Context, server k0snet.HostPort) bool
 
 	mu    sync.Mutex
 	state reconcilerState
@@ -135,9 +147,12 @@ func NewReconciler(
 		regularKubeconfigPath:      k0sVars.KubeletAuthConfigPath,
 		loadBalancedKubeconfigPath: filepath.Join(runtimeDir, "kubeconfig.yaml"),
 		clientFromKubeconfig:       kubeutil.NewClientFromFile,
+		healthCheckInterval:        defaultAPIServerReadyCheckInterval,
+		healthCheckTimeout:         defaultAPIServerReadyCheckTimeout,
 
 		state: reconcilerCreated,
 	}
+	r.probeAPIServerReady = r.checkAPIServerReady
 
 	switch workerProfile.NodeLocalLoadBalancing.Type {
 	case v1beta1.NllbTypeEnvoyProxy:
@@ -233,10 +248,11 @@ func (r *Reconciler) Start(ctx context.Context) error {
 
 	reconcilerCtx, cancelReconciler := context.WithCancel(context.Background())
 	reconcilerDone := make(chan struct{})
+	initialAPIServers := slices.Clone(apiServers)
 
 	go func() {
 		defer close(reconcilerDone)
-		r.runReconcileLoop(reconcilerCtx)
+		r.runReconcileLoop(reconcilerCtx, initialAPIServers)
 		r.log.Info("Reconciliation loop done")
 	}()
 
@@ -305,7 +321,7 @@ func (r *Reconciler) Stop() error {
 	return nil
 }
 
-func (r *Reconciler) runReconcileLoop(ctx context.Context) {
+func (r *Reconciler) runReconcileLoop(ctx context.Context, initialAPIServers []k0snet.HostPort) {
 	updates := make(chan workerconfig.Profile, 1)
 
 	go func() {
@@ -332,10 +348,15 @@ func (r *Reconciler) runReconcileLoop(ctx context.Context) {
 		}, 10*time.Second)
 	}()
 
-	ticker := time.NewTicker(60 * time.Second)
+	interval := r.healthCheckInterval
+	if interval <= 0 {
+		interval = defaultAPIServerReadyCheckInterval
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	var desiredAPIServers, actualAPIServers []k0snet.HostPort
+	configuredAPIServers := sortHostPorts(initialAPIServers)
+	actualAPIServers := slices.Clone(configuredAPIServers)
 	for {
 		select {
 		case <-ctx.Done():
@@ -347,15 +368,17 @@ func (r *Reconciler) runReconcileLoop(ctx context.Context) {
 				continue
 			}
 
-			desiredAPIServers = slices.Clone(profile.APIServerAddresses)
-			slices.SortFunc(desiredAPIServers, func(l, r k0snet.HostPort) int {
-				return strings.Compare(l.String(), r.String())
-			})
+			configuredAPIServers = sortHostPorts(profile.APIServerAddresses)
 
 		case <-ticker.C:
-			// Retry failed reconciliations every minute
+			// Periodically probe /readyz on configured API servers and retry failed updates.
 		}
 
+		if len(configuredAPIServers) < 1 {
+			continue
+		}
+
+		desiredAPIServers := r.filterHealthyAPIServers(ctx, configuredAPIServers)
 		if slices.Equal(desiredAPIServers, actualAPIServers) {
 			continue
 		}
@@ -367,6 +390,95 @@ func (r *Reconciler) runReconcileLoop(ctx context.Context) {
 			r.log.Info("Updated API server addresses")
 		}
 	}
+}
+
+func sortHostPorts(servers []k0snet.HostPort) []k0snet.HostPort {
+	sorted := slices.Clone(servers)
+	slices.SortFunc(sorted, func(l, r k0snet.HostPort) int {
+		return strings.Compare(l.String(), r.String())
+	})
+	return sorted
+}
+
+func (r *Reconciler) filterHealthyAPIServers(ctx context.Context, configured []k0snet.HostPort) []k0snet.HostPort {
+	if len(configured) == 0 {
+		return nil
+	}
+	probe := r.probeAPIServerReady
+	if probe == nil {
+		probe = r.checkAPIServerReady
+	}
+
+	readyFlags := make([]bool, len(configured))
+	var wg sync.WaitGroup
+	wg.Add(len(configured))
+	for i, server := range configured {
+		go func(idx int, srv k0snet.HostPort) {
+			defer wg.Done()
+			readyFlags[idx] = probe(ctx, srv)
+		}(i, server)
+	}
+	wg.Wait()
+
+	healthy := make([]k0snet.HostPort, 0, len(configured))
+	for i, ok := range readyFlags {
+		if ok {
+			healthy = append(healthy, configured[i])
+		}
+	}
+	if len(healthy) == 0 {
+		r.log.Warn("All configured API servers failed /readyz probe; retaining full upstream list")
+		return configured
+	}
+	return healthy
+}
+
+func (r *Reconciler) checkAPIServerReady(ctx context.Context, server k0snet.HostPort) bool {
+	if r.regularKubeconfigPath == "" {
+		return false
+	}
+	restCfg, err := clientcmd.BuildConfigFromFlags("", r.regularKubeconfigPath)
+	if err != nil {
+		r.log.WithError(err).Debug("Failed to load kubeconfig for API server readiness probe")
+		return false
+	}
+	rt, err := rest.TransportFor(restCfg)
+	if err != nil {
+		r.log.WithError(err).Debug("Failed to build transport for API server readiness probe")
+		return false
+	}
+	defer utilnet.CloseIdleConnectionsFor(rt)
+
+	timeout := r.healthCheckTimeout
+	if timeout <= 0 {
+		timeout = defaultAPIServerReadyCheckTimeout
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	u := url.URL{
+		Scheme: "https",
+		Host:   server.String(),
+		Path:   "/readyz",
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return false
+	}
+	req.Close = true
+
+	resp, err := (&http.Client{Transport: rt}).Do(req)
+	if err != nil {
+		r.log.WithField("server", server.String()).WithError(err).Debug("API server /readyz probe failed")
+		return false
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return false
+	}
+	return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok"
 }
 
 func readKubeconfig(path string) (*clientcmdapi.Config, error) {
