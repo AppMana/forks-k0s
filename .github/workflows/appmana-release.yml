@@ -21,6 +21,8 @@ jobs:
           go-version-file: go.mod
       - name: NLLB tests
         run: go test -race ./pkg/component/worker/nllb/...
+      - name: Calico manifest tests
+        run: go test -race -run TestCalicoManifests ./pkg/component/controller/
 
   # A tag build is named by its tag. Any other build is named
   # <upstream k0s release>.appmana.<commit>, the name a candidate is qualified by.
@@ -76,13 +78,13 @@ jobs:
           chmod +x artifacts/k0s-linux-amd64/k0s artifacts/embedded-bins-linux-amd64/*
           artifacts/k0s-linux-amd64/k0s version --all
           test "$(artifacts/k0s-linux-amd64/k0s version)" = "$VERSION"
-          strings artifacts/k0s-windows-amd64/k0s.exe | grep -qF "$VERSION"
+          strings artifacts/k0s-windows-amd64/k0s.exe | grep -F "$VERSION" >/dev/null
           (cd artifacts && sha256sum k0s-linux-amd64/k0s k0s-windows-amd64/k0s.exe embedded-bins-windows-amd64/kubelet.exe | tee /dev/stderr) >>"$GITHUB_STEP_SUMMARY"
           artifacts/embedded-bins-linux-amd64/kubelet --help | grep -F 'ImageVolumeWritable=true|false (ALPHA - default=false)'
           artifacts/embedded-bins-linux-amd64/containerd --version | tee /dev/stderr | grep -F '+image-volume-writable'
-          strings artifacts/embedded-bins-windows-amd64/kubelet.exe | grep -q 'ImageVolumeWritable'
-          strings artifacts/embedded-bins-windows-amd64/kubelet.exe | grep -q 'io.kubernetes.cri.image-volume-name'
-          strings artifacts/embedded-bins-linux-amd64/containerd | grep -q 'io.kubernetes.cri.image-volume-name'
+          strings artifacts/embedded-bins-windows-amd64/kubelet.exe | grep -F 'ImageVolumeWritable' >/dev/null
+          strings artifacts/embedded-bins-windows-amd64/kubelet.exe | grep -F 'io.kubernetes.cri.image-volume-name' >/dev/null
+          strings artifacts/embedded-bins-linux-amd64/containerd | grep -F 'io.kubernetes.cri.image-volume-name' >/dev/null
 
   release:
     if: github.ref_type == 'tag'
