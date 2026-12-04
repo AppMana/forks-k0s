@@ -39,7 +39,11 @@ ARG TARGET_OS \
   BUILD_GO_LDFLAGS \
   CONTAINERD_BINS
 
+RUN --mount=source=patches,target=/run/patches,ro \
+  git apply < /run/patches/image-volume-writable.patch
+
 RUN make \
+	VERSION="v${VERSION}+image-volume-writable" \
 	CGO_ENABLED=${BUILD_GO_CGO_ENABLED} \
 	SHIM_CGO_ENABLED=${BUILD_SHIM_GO_CGO_ENABLED} \
 	GO_BUILDTAGS="${BUILD_GO_TAGS}" \

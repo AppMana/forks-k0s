@@ -1,0 +1,103 @@
+ImageVolumeWritable (alpha, off by default): honor readOnly: false on image
+volume mounts and name the pod volume in the io.kubernetes.cri.image-volume-name
+annotation of the mount ImageSpec, so that the runtime gives each writable
+volume its own copy-on-write snapshot. KEP-4639 extension.
+
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index fbe3c4187ea..7a0d97c65ca 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -530,6 +530,13 @@ const (
+ 	// Enables adding the ImageVolume's digest to the pod's status.
+ 	ImageVolumeWithDigest featuregate.Feature = "ImageVolumeWithDigest"
+ 
++	// kep: https://kep.k8s.io/4639
++	//
++	// Honors readOnly: false on image volume mounts: the container gets a
++	// writable copy-on-write view of the image, private to the volume and
++	// discarded with the pod.
++	ImageVolumeWritable featuregate.Feature = "ImageVolumeWritable"
++
+ 	// owner: @ndixita
+ 	// kep: https://kep.k8s.io/5419
+ 	//
+@@ -1690,6 +1697,10 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		{Version: version.MustParse("1.35"), Default: false, PreRelease: featuregate.Alpha},
+ 	},
+ 
++	ImageVolumeWritable: {
++		{Version: version.MustParse("1.37"), Default: false, PreRelease: featuregate.Alpha},
++	},
++
+ 	InPlacePodLevelResourcesVerticalScaling: {
+ 		{Version: version.MustParse("1.35"), Default: false, PreRelease: featuregate.Alpha},
+ 		{Version: version.MustParse("1.36"), Default: true, PreRelease: featuregate.Beta},
+@@ -2676,6 +2687,8 @@ var defaultKubernetesFeatureGateDependencies = map[featuregate.Feature][]feature
+ 
+ 	ImageVolumeWithDigest: {ImageVolume},
+ 
++	ImageVolumeWritable: {ImageVolume},
++
+ 	InPlacePodLevelResourcesVerticalScaling: {InPlacePodVerticalScaling, PodLevelResources, NodeDeclaredFeatures},
+ 
+ 	InPlacePodVerticalScaling: {},
+diff --git a/pkg/kubelet/kubelet_pods.go b/pkg/kubelet/kubelet_pods.go
+index 29dc3eaa543..73521d4ef4f 100644
+--- a/pkg/kubelet/kubelet_pods.go
++++ b/pkg/kubelet/kubelet_pods.go
+@@ -407,6 +407,9 @@ func makeMounts(logger klog.Logger, pod *v1.Pod, podDir string, container *v1.Co
+ 		}
+ 		logger.V(5).Info("Mount has propagation", "pod", klog.KObj(pod), "containerName", container.Name, "volumeMountName", mount.Name, "propagation", propagation)
+ 		mustMountRO := vol.Mounter.GetAttributes().ReadOnly
++		if image != nil && utilfeature.DefaultFeatureGate.Enabled(features.ImageVolumeWritable) {
++			mustMountRO = false
++		}
+ 
+ 		rro, err := resolveRecursiveReadOnly(mount, supportsRRO)
+ 		if err != nil {
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container.go b/pkg/kubelet/kuberuntime/kuberuntime_container.go
+index 09bc3b15a4f..d046542b9fa 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container.go
+@@ -39,6 +39,7 @@ import (
+ 
+ 	"github.com/opencontainers/selinux/go-selinux"
+ 	grpcstatus "google.golang.org/grpc/status"
++	"google.golang.org/protobuf/proto"
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+@@ -482,6 +483,24 @@ func makeCDIDevices(opts *kubecontainer.RunContainerOptions) []*runtimeapi.CDIDe
+ 	return devices
+ }
+ 
++// imageVolumeNameAnnotation names the pod volume of a writable image volume
++// mount, so that the runtime gives each volume its own writable snapshot.
++const imageVolumeNameAnnotation = "io.kubernetes.cri.image-volume-name"
++
++// imageVolumeSpec returns the ImageSpec of an image volume mount. A writable
++// mount gets a copy that carries the volume name.
++func imageVolumeSpec(m kubecontainer.Mount) *runtimeapi.ImageSpec {
++	if m.Image == nil || m.ReadOnly || !utilfeature.DefaultFeatureGate.Enabled(features.ImageVolumeWritable) {
++		return m.Image
++	}
++	spec := proto.Clone(m.Image).(*runtimeapi.ImageSpec)
++	if spec.Annotations == nil {
++		spec.Annotations = map[string]string{}
++	}
++	spec.Annotations[imageVolumeNameAnnotation] = m.Name
++	return spec
++}
++
+ // makeMounts generates container volume mounts for kubelet runtime v1.
+ func (m *kubeGenericRuntimeManager) makeMounts(opts *kubecontainer.RunContainerOptions, container *v1.Container) []*runtimeapi.Mount {
+ 	volumeMounts := []*runtimeapi.Mount{}
+@@ -496,7 +515,7 @@ func (m *kubeGenericRuntimeManager) makeMounts(opts *kubecontainer.RunContainerO
+ 			SelinuxRelabel:    selinuxRelabel,
+ 			Propagation:       v.Propagation,
+ 			RecursiveReadOnly: v.RecursiveReadOnly,
+-			Image:             v.Image,
++			Image:             imageVolumeSpec(v),
+ 			ImageSubPath:      v.ImageSubPath,
+ 			MountOptions:      v.BindMountOptions,
+ 		}

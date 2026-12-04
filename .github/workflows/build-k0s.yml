@@ -106,6 +106,12 @@ jobs:
           path: |
             k0s${{ steps.build-prepare.outputs.executable-suffix }}
 
+      - name: "Upload :: embedded binaries"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: embedded-bins-${{ inputs.target-os }}-${{ inputs.target-arch }}
+          path: embedded-bins/staging/${{ inputs.target-os }}/bin/
+
       - name: "Build :: SBOM"
         run: make spdx.json
 
