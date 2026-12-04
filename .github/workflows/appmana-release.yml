@@ -78,7 +78,7 @@ jobs:
           chmod +x artifacts/k0s-linux-amd64/k0s artifacts/embedded-bins-linux-amd64/*
           artifacts/k0s-linux-amd64/k0s version --all
           test "$(artifacts/k0s-linux-amd64/k0s version)" = "$VERSION"
-          strings artifacts/k0s-windows-amd64/k0s.exe | grep -qF "$VERSION"
+          strings artifacts/k0s-windows-amd64/k0s.exe | grep -F "$VERSION" >/dev/null
           (cd artifacts && sha256sum k0s-linux-amd64/k0s k0s-windows-amd64/k0s.exe | tee /dev/stderr) >>"$GITHUB_STEP_SUMMARY"
 
   release:
