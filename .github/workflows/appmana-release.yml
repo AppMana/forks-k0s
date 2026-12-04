@@ -1,0 +1,117 @@
+name: AppMana build and release
+
+on:
+  push:
+    branches: ["appmana-v*", "appmana/**"]
+    tags: ['v*\+k0s.*.appmana.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: NLLB tests
+        run: go test -race ./pkg/component/worker/nllb/...
+      - name: Calico manifest tests
+        run: go test -race -run TestCalicoManifests ./pkg/component/controller/
+
+  # A tag build is named by its tag. Any other build is named
+  # <upstream k0s release>.appmana.<commit>, the name a candidate is qualified by.
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=$GITHUB_REF_NAME
+          else
+            base=$(git describe --tags --abbrev=0 --match 'v*+k0s.[0-9]' --match 'v*+k0s.[0-9][0-9]')
+            version="$base.appmana.${GITHUB_SHA::7}"
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "k0s version: $version" >>"$GITHUB_STEP_SUMMARY"
+
+  linux:
+    needs: version
+    uses: ./.github/workflows/build-k0s.yml
+    with:
+      target-os: linux
+      target-arch: amd64
+      version: ${{ needs.version.outputs.version }}
+
+  windows:
+    needs: version
+    uses: ./.github/workflows/build-k0s.yml
+    with:
+      target-os: windows
+      target-arch: amd64
+      version: ${{ needs.version.outputs.version }}
+
+  verify:
+    needs: [version, linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Check versions in the built binaries
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          chmod +x artifacts/k0s-linux-amd64/k0s artifacts/embedded-bins-linux-amd64/*
+          artifacts/k0s-linux-amd64/k0s version --all
+          test "$(artifacts/k0s-linux-amd64/k0s version)" = "$VERSION"
+          strings artifacts/k0s-windows-amd64/k0s.exe | grep -qF "$VERSION"
+          (cd artifacts && sha256sum k0s-linux-amd64/k0s k0s-windows-amd64/k0s.exe embedded-bins-windows-amd64/kubelet.exe | tee /dev/stderr) >>"$GITHUB_STEP_SUMMARY"
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [unit, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+      - name: Publish k0s and the Windows kubelet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp artifacts/k0s-linux-amd64/k0s "release/k0s-$TAG-amd64"
+          cp artifacts/k0s-windows-amd64/k0s.exe "release/k0s-$TAG-amd64.exe"
+          cp artifacts/embedded-bins-windows-amd64/kubelet.exe "release/kubelet-$TAG-windows-amd64.exe"
+          cd release
+          for f in *; do sha256sum "$f" > "$f.sha256"; done
+          cat *.sha256
+          prerelease=()
+          [[ "$TAG" == *rc* ]] && prerelease=(--prerelease)
+          notes="Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} from ${GITHUB_SHA}."
+          # The upstream Release workflow also runs on tags and leaves a draft
+          # of the same name; publish into it when it is there.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "$notes" --draft=false "${prerelease[@]}"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "$notes" "${prerelease[@]}" ./*
+          fi
