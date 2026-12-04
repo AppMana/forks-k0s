@@ -94,15 +94,6 @@ spec:
                       "type": "portmap",
                       "snat": true,
                       "capabilities": {"portMappings": true}
-                    },
-                    {
-                      {{/*
-                        For some reason, this plugin is not included in the
-                        default configuration of the cni-plugin install
-                        executable.
-                      */ -}}
-                      "type": "bandwidth",
-                      "capabilities": {"bandwidth": true}
                     }
                   ]
                 }
