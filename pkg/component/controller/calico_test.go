@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -141,6 +142,60 @@ func TestCalicoManifests(t *testing.T) {
 		spec := daemonSetContainersEnv{}
 		require.NoError(t, yaml.Unmarshal(daemonSetManifestRaw, &spec))
 		spec.RequireContainerHasEnvVariable(t, "calico-node", "CALICO_IPV4POOL_CIDR", "10.244.0.0/16")
+	})
+	t.Run("cni_chain_leaves_bandwidth_to_felix", func(t *testing.T) {
+		calico := newTestInstance(t)
+		cfg, err := calico.getConfig(clusterConfig)
+		require.NoError(t, err)
+		require.NoError(t, calico.processConfigChanges(&calicoConfig{&calico.nodeConfig, cfg, false}, nil))
+
+		daemonSetManifestRaw, err := os.ReadFile(filepath.Join(calico.manifestsDir, "calico", "calico-DaemonSet-calico-node.yaml"))
+		require.NoError(t, err, "must have daemon set for calico")
+		var ds struct {
+			Spec struct {
+				Template struct {
+					Spec struct {
+						InitContainers []struct {
+							Name string `yaml:"name"`
+							Env  []struct {
+								Name  string `yaml:"name"`
+								Value string `yaml:"value"`
+							} `yaml:"env"`
+						} `yaml:"initContainers"`
+					} `yaml:"spec"`
+				} `yaml:"template"`
+			} `yaml:"spec"`
+		}
+		require.NoError(t, yaml.Unmarshal(daemonSetManifestRaw, &ds))
+
+		var networkConfig string
+		for _, c := range ds.Spec.Template.Spec.InitContainers {
+			if c.Name != "install-cni" {
+				continue
+			}
+			for _, e := range c.Env {
+				if e.Name == "CNI_NETWORK_CONFIG" {
+					networkConfig = e.Value
+				}
+			}
+		}
+		require.NotEmpty(t, networkConfig, "install-cni must carry CNI_NETWORK_CONFIG")
+
+		var conflist struct {
+			Plugins []struct {
+				Type string `json:"type"`
+			} `json:"plugins"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(networkConfig), &conflist))
+		var types []string
+		for _, p := range conflist.Plugins {
+			types = append(types, p.Type)
+		}
+		// Felix applies the kubernetes.io/{ingress,egress}-bandwidth annotations
+		// as QoS controls on the workload interface. A chained bandwidth plugin
+		// programs the same root qdisc, and whichever runs second fails, which
+		// fails the sandbox when it is the plugin.
+		assert.Equal(t, []string{"calico", "portmap"}, types)
 	})
 }
 
