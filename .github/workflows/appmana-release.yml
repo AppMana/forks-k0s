@@ -3,7 +3,7 @@ name: AppMana build and release
 on:
   push:
     branches: ["appmana-v*", "appmana/**"]
-    tags: ["v*+k0s.*.appmana.*"]
+    tags: ['v*\+k0s.*.appmana.*']
   workflow_dispatch:
 
 permissions:
