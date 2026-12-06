@@ -23,6 +23,8 @@ jobs:
         run: go test -race ./pkg/component/worker/nllb/...
       - name: Calico manifest tests
         run: go test -race -run TestCalicoManifests ./pkg/component/controller/
+      - name: Calico CRD schema tests
+        run: go test -race -run TestCalicoCRDsCarryRunningCalicoSchema ./static/
 
   # A tag build is named by its tag. Any other build is named
   # <upstream k0s release>.appmana.<commit>, the name a candidate is qualified by.
