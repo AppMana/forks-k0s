@@ -72,7 +72,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
-      - name: Check versions in the built binaries
+      - name: Check versions and the ImageVolumeWritable feature gate in the built binaries
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
@@ -81,7 +81,12 @@ jobs:
           artifacts/k0s-linux-amd64/k0s version --all
           test "$(artifacts/k0s-linux-amd64/k0s version)" = "$VERSION"
           strings artifacts/k0s-windows-amd64/k0s.exe | grep -F "$VERSION" >/dev/null
-          (cd artifacts && sha256sum k0s-linux-amd64/k0s k0s-windows-amd64/k0s.exe | tee /dev/stderr) >>"$GITHUB_STEP_SUMMARY"
+          (cd artifacts && sha256sum k0s-linux-amd64/k0s k0s-windows-amd64/k0s.exe embedded-bins-windows-amd64/kubelet.exe | tee /dev/stderr) >>"$GITHUB_STEP_SUMMARY"
+          artifacts/embedded-bins-linux-amd64/kubelet --help | grep -F 'ImageVolumeWritable=true|false (ALPHA - default=false)'
+          artifacts/embedded-bins-linux-amd64/containerd --version | tee /dev/stderr | grep -F '+image-volume-writable'
+          strings artifacts/embedded-bins-windows-amd64/kubelet.exe | grep -F 'ImageVolumeWritable' >/dev/null
+          strings artifacts/embedded-bins-windows-amd64/kubelet.exe | grep -F 'io.kubernetes.cri.image-volume-name' >/dev/null
+          strings artifacts/embedded-bins-linux-amd64/containerd | grep -F 'io.kubernetes.cri.image-volume-name' >/dev/null
 
   release:
     if: github.ref_type == 'tag'
@@ -93,7 +98,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
-      - name: Publish k0s
+      - name: Publish k0s and the Windows kubelet
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -102,6 +107,7 @@ jobs:
           mkdir release
           cp artifacts/k0s-linux-amd64/k0s "release/k0s-$TAG-amd64"
           cp artifacts/k0s-windows-amd64/k0s.exe "release/k0s-$TAG-amd64.exe"
+          cp artifacts/embedded-bins-windows-amd64/kubelet.exe "release/kubelet-$TAG-windows-amd64.exe"
           cd release
           for f in *; do sha256sum "$f" > "$f.sha256"; done
           cat *.sha256

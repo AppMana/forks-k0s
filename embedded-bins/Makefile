@@ -112,3 +112,4 @@ build_docker_image = \
 	$(build_docker_image)
 
 .docker-image.kubernetes.stamp .docker-image.kubernetes.windows.stamp: $(wildcard kubernetes/patches/*)
+.docker-image.containerd.stamp .docker-image.containerd.windows.stamp: $(wildcard containerd/patches/*)
