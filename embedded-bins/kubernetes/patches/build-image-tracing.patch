@@ -1,3 +1,41 @@
+diff --git a/pkg/kubelet/images/image_manager.go b/pkg/kubelet/images/image_manager.go
+index eb6d87799c7..fa5a0fe8c55 100644
+--- a/pkg/kubelet/images/image_manager.go
++++ b/pkg/kubelet/images/image_manager.go
+@@ -23,6 +23,9 @@ import (
+ 	"sync"
+ 	"time"
+ 
++	"go.opentelemetry.io/otel/attribute"
++	"go.opentelemetry.io/otel/trace"
++
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/types"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+@@ -255,6 +258,7 @@ func (m *imageManager) EnsureImageExists(ctx context.Context, objRef *v1.ObjectR
+ 			// has already been pulled by another pod.
+ 			m.podPullingTimeRecorder.RecordImageFinishedPulling(pod.UID)
+ 
++			trace.SpanFromContext(ctx).SetAttributes(attribute.String("image.pull.path", "local"))
+ 			return imageRef, msg, nil
+ 		}
+ 		if pullRequired, err := m.imagePullManager.MustAttemptImagePull(ctx, requestedImage, imageRef, getPodCredentials); err != nil {
+@@ -268,6 +272,7 @@ func (m *imageManager) EnsureImageExists(ctx context.Context, objRef *v1.ObjectR
+ 			// has already been pulled by another pod.
+ 			m.podPullingTimeRecorder.RecordImageFinishedPulling(pod.UID)
+ 
++			trace.SpanFromContext(ctx).SetAttributes(attribute.String("image.pull.path", "local"))
+ 			return imageRef, msg, nil
+ 		}
+ 	}
+@@ -285,6 +290,7 @@ func (m *imageManager) EnsureImageExists(ctx context.Context, objRef *v1.ObjectR
+ 		return "", err.Error(), err
+ 	}
+ 
++	trace.SpanFromContext(ctx).SetAttributes(attribute.String("image.pull.path", "cri"))
+ 	return m.pullImage(ctx, logPrefix, objRef, pod.UID, requestedImage, spec, pullCredentials, podSandboxConfig)
+ }
+ 
 diff --git a/pkg/kubelet/kuberuntime/build_image_trace.go b/pkg/kubelet/kuberuntime/build_image_trace.go
 new file mode 100644
 index 00000000000..19f307cb95a
