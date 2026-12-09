@@ -40,7 +40,8 @@ ARG TARGET_OS \
   CONTAINERD_BINS
 
 RUN --mount=source=patches,target=/run/patches,ro \
-  git apply < /run/patches/image-volume-writable.patch
+  git apply < /run/patches/image-volume-writable.patch && \
+  git apply < /run/patches/reflink-unpack.patch
 
 RUN make \
 	VERSION="v${VERSION}+image-volume-writable" \
