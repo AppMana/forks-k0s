@@ -1,0 +1,108 @@
+diff --git a/pkg/kubelet/kuberuntime/build_image_trace.go b/pkg/kubelet/kuberuntime/build_image_trace.go
+new file mode 100644
+index 00000000000..19f307cb95a
+--- /dev/null
++++ b/pkg/kubelet/kuberuntime/build_image_trace.go
+@@ -0,0 +1,54 @@
++/*
++Copyright 2016 The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package kuberuntime
++
++import (
++	"context"
++	"encoding/json"
++
++	"go.opentelemetry.io/otel/attribute"
++	"go.opentelemetry.io/otel/codes"
++	"go.opentelemetry.io/otel/propagation"
++	"go.opentelemetry.io/otel/trace"
++	v1 "k8s.io/api/core/v1"
++)
++
++func (m *kubeGenericRuntimeManager) buildImageTrace(ctx context.Context, pod *v1.Pod, kind, name, image string) (context.Context, func(string, error)) {
++	raw := pod.Annotations["tekton.dev/taskrunSpanContext"]
++	var carrier propagation.MapCarrier
++	if raw == "" || m.tracer == nil || json.Unmarshal([]byte(raw), &carrier) != nil {
++		return ctx, ignoreImageResult
++	}
++	parent := propagation.TraceContext{}.Extract(context.Background(), carrier)
++	sc := trace.SpanContextFromContext(parent)
++	if !sc.IsValid() {
++		return ctx, ignoreImageResult
++	}
++	ctx, span := m.tracer.Start(trace.ContextWithRemoteSpanContext(ctx, sc), "kubelet.ensure_image", trace.WithAttributes(
++		attribute.String("k8s.pod.uid", string(pod.UID)), attribute.String("k8s.node.name", pod.Spec.NodeName),
++		attribute.String("image.consumer.kind", kind), attribute.String("image.consumer.name", name), attribute.String("image.requested", image)))
++	return ctx, func(resolved string, err error) {
++		if err != nil {
++			span.SetStatus(codes.Error, "image unavailable")
++		} else {
++			span.SetAttributes(attribute.String("image.resolved", resolved))
++		}
++		span.End()
++	}
++}
++
++func ignoreImageResult(string, error) {}
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container.go b/pkg/kubelet/kuberuntime/kuberuntime_container.go
+index d046542b9fa..5cc9e6763e9 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container.go
+@@ -213,7 +213,9 @@ func (m *kubeGenericRuntimeManager) startContainer(ctx context.Context, podSandb
+ 		logger.Error(err, "Couldn't make a ref to pod", "pod", klog.KObj(pod), "containerName", container.Name)
+ 	}
+ 
+-	imageRef, msg, err := m.imagePuller.EnsureImageExists(ctx, ref, pod, container.Image, pullSecrets, podSandboxConfig, podRuntimeHandler, container.ImagePullPolicy)
++	pullCtx, finish := m.buildImageTrace(ctx, pod, "container", container.Name, container.Image)
++	imageRef, msg, err := m.imagePuller.EnsureImageExists(pullCtx, ref, pod, container.Image, pullSecrets, podSandboxConfig, podRuntimeHandler, container.ImagePullPolicy)
++	finish(imageRef, err)
+ 	if err != nil {
+ 		s, _ := grpcstatus.FromError(err)
+ 		m.recordContainerEvent(ctx, pod, container, "", v1.EventTypeWarning, events.FailedToCreateContainer, "Error: %v", s.Message())
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager.go b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
+index 215ede7cf7a..22b24adf9b6 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_manager.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
+@@ -112,6 +112,7 @@ type PodInitContainerTimeRecorder interface {
+ }
+ 
+ type kubeGenericRuntimeManager struct {
++	tracer      trace.Tracer
+ 	runtimeName string
+ 	recorder    record.EventRecorderLogger
+ 	osInterface kubecontainer.OSInterface
+@@ -265,6 +266,7 @@ func NewKubeGenericRuntimeManager(
+ 	imageService = newInstrumentedImageManagerService(imageService)
+ 	tracer := tracerProvider.Tracer(instrumentationScope)
+ 	kubeRuntimeManager := &kubeGenericRuntimeManager{
++		tracer:                       tracer,
+ 		recorder:                     recorder,
+ 		singleProcessOOMKill:         singleProcessOOMKill,
+ 		cpuCFSQuota:                  cpuCFSQuota,
+@@ -2051,9 +2053,11 @@ func (m *kubeGenericRuntimeManager) getImageVolumes(ctx context.Context, pod *v1
+ 		}
+ 
+ 		objectRef, _ := ref.GetReference(legacyscheme.Scheme, pod) // objectRef can be nil, no error check required
++		pullCtx, finish := m.buildImageTrace(ctx, pod, "volume", volume.Name, volume.Image.Reference)
+ 		ref, msg, err := m.imagePuller.EnsureImageExists(
+-			ctx, objectRef, pod, volume.Image.Reference, pullSecrets, podSandboxConfig, podRuntimeHandler, volume.Image.PullPolicy,
++			pullCtx, objectRef, pod, volume.Image.Reference, pullSecrets, podSandboxConfig, podRuntimeHandler, volume.Image.PullPolicy,
+ 		)
++		finish(ref, err)
+ 		if err != nil {
+ 			logger.Error(err, "Failed to ensure image", "pod", klog.KObj(pod))
+ 			res[volume.Name] = imageVolumePullResult{err: err, msg: msg}

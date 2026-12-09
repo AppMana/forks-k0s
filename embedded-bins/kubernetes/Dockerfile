@@ -29,6 +29,7 @@ RUN --mount=source=patches,target=/run/patches,ro \
   git apply < /run/patches/riscv64.patch; \
   git apply < /run/patches/cadvisor-flags.patch; \
   git apply < /run/patches/image-volume-writable.patch; \
+  git apply < /run/patches/build-image-tracing.patch; \
   export GOPATH=/go; \
   if [ "${TARGET_OS}" = windows ]; then \
     commands="${KUBERNETES_BINS}"; \

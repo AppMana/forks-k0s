@@ -1,0 +1,99 @@
+diff --git a/core/remotes/docker/resolver.go b/core/remotes/docker/resolver.go
+index 45ce4dd59..b37de7aaf 100644
+--- a/core/remotes/docker/resolver.go
++++ b/core/remotes/docker/resolver.go
+@@ -29,6 +29,10 @@ import (
+ 	"path"
+ 	"strings"
+ 	"sync"
++	"sync/atomic"
++
++	"go.opentelemetry.io/otel/attribute"
++	"go.opentelemetry.io/otel/trace"
+ 	"time"
+ 
+ 	"github.com/containerd/errdefs"
+@@ -674,6 +678,11 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
+ 		}
+ 	}
+ 
++	transport := client.Transport
++	if transport == nil {
++		transport = http.DefaultTransport
++	}
++	client.Transport = registryReadTransport{transport}
+ 	tracing.UpdateHTTPClient(client, tracing.Name("remotes.docker.resolver", "HTTPRequest"))
+ 
+ 	resp, err := client.Do(req)
+@@ -684,6 +693,37 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
+ 	return resp, nil
+ }
+ 
++// registryReadTransport sits inside the HTTP tracing transport so each
++// redirect and range request records the body bytes its consumer read.
++type registryReadTransport struct{ http.RoundTripper }
++
++func (t registryReadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
++	resp, err := t.RoundTripper.RoundTrip(req)
++	span := trace.SpanFromContext(req.Context())
++	if err == nil && span.IsRecording() && (req.Method == http.MethodGet || req.Method == http.MethodHead) {
++		span.SetAttributes(attribute.Int64("registry.response.bytes_read", 0))
++		if resp.Body != nil && resp.Body != http.NoBody {
++			resp.Body = &registryReadBody{ReadCloser: resp.Body, span: span}
++		}
++	}
++	return resp, err
++}
++
++type registryReadBody struct {
++	io.ReadCloser
++	span  trace.Span
++	total atomic.Int64
++}
++
++func (b *registryReadBody) Read(p []byte) (int, error) {
++	n, err := b.ReadCloser.Read(p)
++	total := b.total.Add(int64(n))
++	if n > 0 {
++		b.span.SetAttributes(attribute.Int64("registry.response.bytes_read", total))
++	}
++	return n, err
++}
++
+ type doChecks func(r *request, resp *http.Response) error
+ 
+ func withErrorCheck(r *request, resp *http.Response) error {
+diff --git a/pkg/archive/tar.go b/pkg/archive/tar.go
+index 5c4da12b3..4e6cea2ee 100644
+--- a/pkg/archive/tar.go
++++ b/pkg/archive/tar.go
+@@ -323,7 +323,7 @@ func applyNaive(ctx context.Context, root string, r io.Reader, options ApplyOpti
+ 		srcHdr := hdr
+ 
+ 		var clone *cloneSource
+-		if options.dataOffset != nil {
++		if options.dataOffset != nil && contiguousFileData(hdr) {
+ 			clone = &cloneSource{file: options.CloneFrom, offset: options.dataOffset(), stats: options.CloneStats}
+ 		}
+ 		if err := createTarFile(ctx, path, root, srcHdr, srcData, options.NoSameOwner, clone); err != nil {
+@@ -351,6 +351,20 @@ func applyNaive(ctx context.Context, root string, r io.Reader, options ApplyOpti
+ 	return size, nil
+ }
+ 
++// Sparse tar entries expand holes while reading. Their logical contents
++// cannot be cloned from a contiguous range of the stored layer.
++func contiguousFileData(hdr *tar.Header) bool {
++	if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
++		return false
++	}
++	for key := range hdr.PAXRecords {
++		if strings.HasPrefix(key, "GNU.sparse.") {
++			return false
++		}
++	}
++	return true
++}
++
+ func createTarFile(ctx context.Context, path, extractDir string, hdr *tar.Header, reader io.Reader, noSameOwner bool, clone *cloneSource) error {
+ 	// hdr.Mode is in linux format, which we can use for syscalls,
+ 	// but for os.Foo() calls we need the mode converted to os.FileMode,
