@@ -375,39 +375,48 @@ index 5889f6f1660558d3cba2bd5ca6ee5efd8f576725..405c80dfa177149e0ab91c76601ec806
  
  	configDesc, err := image.Config(ctx)
 diff --git a/internal/cri/server/images/image_status.go b/internal/cri/server/images/image_status.go
-index 0b3dc3c21129c3e6aae1eb9acb343c5d68d8035b..f29150f7f0470b8faa9d494df4ef8f9a779f5791 100644
+index 0b3dc3c21..7b0979dea 100644
 --- a/internal/cri/server/images/image_status.go
 +++ b/internal/cri/server/images/image_status.go
-@@ -44,8 +44,27 @@ func (c *CRIImageService) ImageStatus(ctx context.Context, r *runtime.ImageStatu
+@@ -23,6 +23,7 @@ import (
+ 	"strconv"
+ 	"strings"
+ 
++	"github.com/containerd/containerd/v2/internal/cri/annotations"
+ 	imagestore "github.com/containerd/containerd/v2/internal/cri/store/image"
+ 	"github.com/containerd/containerd/v2/internal/cri/util"
+ 	"github.com/containerd/errdefs"
+@@ -44,8 +45,16 @@ func (c *CRIImageService) ImageStatus(ctx context.Context, r *runtime.ImageStatu
  		}
  		return nil, fmt.Errorf("can not resolve %q locally: %w", r.GetImage().GetImage(), err)
  	}
 -	// TODO(random-liu): [P0] Make sure corresponding snapshot exists. What if snapshot
 -	// doesn't exist?
-+	if c.config.ImageVolumeSnapshotter != "" {
-+		snapshotter := c.config.Snapshotter
-+		if rp, ok := c.runtimePlatforms[r.GetImage().GetRuntimeHandler()]; ok && rp.Snapshotter != "" {
-+			snapshotter = rp.Snapshotter
-+		}
-+		snapshotter = c.config.SnapshotterForImage(snapshotter, r.GetImage().GetAnnotations())
-+		local, err := c.client.GetImage(ctx, image.ID)
++	// Ordinary containers can unpack locally imported airgap bundles on first use.
++	if snapshotter := c.config.ImageVolumeSnapshotter; snapshotter != "" && r.GetImage().GetAnnotations()[annotations.ImageVolume] == "true" {
++		_, err := c.client.SnapshotService(snapshotter).Stat(ctx, image.ChainID)
 +		if errdefs.IsNotFound(err) {
 +			return &runtime.ImageStatusResponse{}, nil
 +		}
 +		if err != nil {
-+			return nil, err
-+		}
-+		ready, err := local.IsUnpacked(ctx, snapshotter)
-+		if err != nil {
 +			return nil, fmt.Errorf("inspect image %q in snapshotter %q: %w", image.ID, snapshotter, err)
-+		}
-+		if !ready {
-+			return &runtime.ImageStatusResponse{}, nil
 +		}
 +	}
  
  	runtimeImage := toCRIImage(image)
  	info, err := c.toCRIImageInfo(ctx, &image, r.GetVerbose())
+diff --git a/internal/cri/server/images/service.go b/internal/cri/server/images/service.go
+index 9654d206a..abf5174fe 100644
+--- a/internal/cri/server/images/service.go
++++ b/internal/cri/server/images/service.go
+@@ -40,6 +40,7 @@ import (
+ )
+ 
+ type imageClient interface {
++	SnapshotService(string) snapshots.Snapshotter
+ 	ListImages(context.Context, ...string) ([]containerd.Image, error)
+ 	GetImage(context.Context, string) (containerd.Image, error)
+ 	Pull(context.Context, string, ...containerd.RemoteOpt) (containerd.Image, error)
 diff --git a/plugins/cri/images/plugin.go b/plugins/cri/images/plugin.go
 index 8be9b6285f445230bbcae5c717ffdc2de3e3fa7b..7a465a956acb4a4dbb42309550dddd3b4b1aae4c 100644
 --- a/plugins/cri/images/plugin.go
