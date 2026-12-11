@@ -1,0 +1,357 @@
+diff --git a/pkg/kubelet/images/image_manager.go b/pkg/kubelet/images/image_manager.go
+index fa5a0fe8c552c0c784bfe88fc9b912ba9611231a..31202e4884e1f67814bed522d11203213245dbed 100644
+--- a/pkg/kubelet/images/image_manager.go
++++ b/pkg/kubelet/images/image_manager.go
+@@ -170,7 +170,7 @@ func (m *imageManager) imageNotPresentOnNeverPolicyError(logger klog.Logger, log
+ 
+ // EnsureImageExists pulls the image for the specified pod and requestedImage, and returns
+ // (imageRef, error message, error).
+-func (m *imageManager) EnsureImageExists(ctx context.Context, objRef *v1.ObjectReference, pod *v1.Pod, requestedImage string, pullSecrets []v1.Secret, podSandboxConfig *runtimeapi.PodSandboxConfig, podRuntimeHandler string, pullPolicy v1.PullPolicy) (imageRef, message string, err error) {
++func (m *imageManager) EnsureImageExists(ctx context.Context, objRef *v1.ObjectReference, pod *v1.Pod, requestedImage string, pullSecrets []v1.Secret, podSandboxConfig *runtimeapi.PodSandboxConfig, podRuntimeHandler string, pullPolicy v1.PullPolicy, imageVolume bool) (imageRef, message string, err error) {
+ 	logger := klog.FromContext(ctx)
+ 	logPrefix := fmt.Sprintf("%s/%s/%s", pod.Namespace, pod.Name, requestedImage)
+ 
+@@ -191,7 +191,7 @@ func (m *imageManager) EnsureImageExists(ctx context.Context, objRef *v1.ObjectR
+ 	}
+ 
+ 	var podAnnotations []kubecontainer.Annotation
+-	for k, v := range pod.GetAnnotations() {
++	for k, v := range ImageAnnotations(pod.GetAnnotations(), imageVolume) {
+ 		podAnnotations = append(podAnnotations, kubecontainer.Annotation{
+ 			Name:  k,
+ 			Value: v,
+diff --git a/pkg/kubelet/images/image_manager_test.go b/pkg/kubelet/images/image_manager_test.go
+index a18d89f5e1790d82a1092fbd071da5412e9765f6..85330ffba6e24f5d9916b28d6faa626d29874185 100644
+--- a/pkg/kubelet/images/image_manager_test.go
++++ b/pkg/kubelet/images/image_manager_test.go
+@@ -916,7 +916,7 @@ func TestParallelPuller(t *testing.T) {
+ 				fakeRuntime.CalledFunctions = nil
+ 				fakeClock.Step(time.Second)
+ 
+-				_, msg, err := puller.EnsureImageExists(ctx, nil, pod, container.Image, c.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy)
++				_, msg, err := puller.EnsureImageExists(ctx, nil, pod, container.Image, c.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 				fakeRuntime.AssertCalls(expected.calls)
+ 				assert.Equal(t, expected.err, err)
+ 				assert.Equal(t, expected.shouldRecordStartedPullingTime, fakePodPullingTimeRecorder.startedPullingRecorded[pod.UID])
+@@ -962,7 +962,7 @@ func TestSerializedPuller(t *testing.T) {
+ 				fakeRuntime.CalledFunctions = nil
+ 				fakeClock.Step(time.Second)
+ 
+-				_, msg, err := puller.EnsureImageExists(ctx, nil, pod, container.Image, c.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy)
++				_, msg, err := puller.EnsureImageExists(ctx, nil, pod, container.Image, c.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 				fakeRuntime.AssertCalls(expected.calls)
+ 				assert.Equal(t, expected.err, err)
+ 				assert.Equal(t, expected.shouldRecordStartedPullingTime, fakePodPullingTimeRecorder.startedPullingRecorded[pod.UID])
+@@ -1035,7 +1035,7 @@ func TestPullAndListImageWithPodAnnotations(t *testing.T) {
+ 		fakeRuntime.ImageList = []Image{}
+ 		fakeClock.Step(time.Second)
+ 
+-		_, _, err := puller.EnsureImageExists(ctx, nil, pod, container.Image, c.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy)
++		_, _, err := puller.EnsureImageExists(ctx, nil, pod, container.Image, c.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 		fakeRuntime.AssertCalls(c.expected[0].calls)
+ 		assert.Equal(t, c.expected[0].err, err, "tick=%d", 0)
+ 		assert.Equal(t, c.expected[0].shouldRecordStartedPullingTime, fakePodPullingTimeRecorder.startedPullingRecorded[pod.UID])
+@@ -1099,7 +1099,7 @@ func TestPullAndListImageWithRuntimeHandlerInImageCriAPIFeatureGate(t *testing.T
+ 		fakeRuntime.ImageList = []Image{}
+ 		fakeClock.Step(time.Second)
+ 
+-		_, _, err := puller.EnsureImageExists(ctx, nil, pod, container.Image, c.pullSecrets, podSandboxConfig, runtimeHandler, container.ImagePullPolicy)
++		_, _, err := puller.EnsureImageExists(ctx, nil, pod, container.Image, c.pullSecrets, podSandboxConfig, runtimeHandler, container.ImagePullPolicy, false)
+ 		fakeRuntime.AssertCalls(c.expected[0].calls)
+ 		assert.Equal(t, c.expected[0].err, err, "tick=%d", 0)
+ 		assert.Equal(t, c.expected[0].shouldRecordStartedPullingTime, fakePodPullingTimeRecorder.startedPullingRecorded[pod.UID])
+@@ -1171,7 +1171,7 @@ func testMaxParallelImagePullsLimit(tCtx ktesting.TContext) {
+ 	for i := 0; i < maxParallelImagePulls; i++ {
+ 		wg.Add(1)
+ 		go func() {
+-			_, _, err := puller.EnsureImageExists(tCtx, nil, pod, container.Image, testCase.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy)
++			_, _, err := puller.EnsureImageExists(tCtx, nil, pod, container.Image, testCase.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 			assert.NoError(t, err)
+ 			wg.Done()
+ 		}()
+@@ -1183,7 +1183,7 @@ func testMaxParallelImagePullsLimit(tCtx ktesting.TContext) {
+ 	for i := 0; i < 2; i++ {
+ 		wg.Add(1)
+ 		go func() {
+-			_, _, err := puller.EnsureImageExists(tCtx, nil, pod, container.Image, testCase.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy)
++			_, _, err := puller.EnsureImageExists(tCtx, nil, pod, container.Image, testCase.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 			assert.NoError(t, err)
+ 			wg.Done()
+ 		}()
+@@ -1268,7 +1268,7 @@ func testParallelPodPullingTimeRecorderWithErr(tCtx ktesting.TContext) {
+ 	for i := 0; i < 2; i++ {
+ 		wg.Add(1)
+ 		go func(i int) {
+-			_, _, _ = puller.EnsureImageExists(tCtx, nil, pods[i], container.Image, testCase.pullSecrets, podSandboxes[i], "", container.ImagePullPolicy)
++			_, _, _ = puller.EnsureImageExists(tCtx, nil, pods[i], container.Image, testCase.pullSecrets, podSandboxes[i], "", container.ImagePullPolicy, false)
+ 			wg.Done()
+ 		}(i)
+ 	}
+@@ -1296,7 +1296,7 @@ func testParallelPodPullingTimeRecorderWithErr(tCtx ktesting.TContext) {
+ 	for i := 0; i < 2; i++ {
+ 		wg.Add(1)
+ 		go func(i int) {
+-			_, _, err := puller.EnsureImageExists(tCtx, nil, pods[i], container.Image, testCase.pullSecrets, podSandboxes[i], "", container.ImagePullPolicy)
++			_, _, err := puller.EnsureImageExists(tCtx, nil, pods[i], container.Image, testCase.pullSecrets, podSandboxes[i], "", container.ImagePullPolicy, false)
+ 			assert.NoError(t, err)
+ 			wg.Done()
+ 		}(i)
+@@ -1399,7 +1399,7 @@ func TestImagePullPrecheck(t *testing.T) {
+ 				fakeRecorder.Events = []*v1.Event{}
+ 				fakeClock.Step(time.Second)
+ 
+-				_, _, err := puller.EnsureImageExists(ctx, &v1.ObjectReference{}, pod, container.Image, c.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy)
++				_, _, err := puller.EnsureImageExists(ctx, &v1.ObjectReference{}, pod, container.Image, c.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 				fakeRuntime.AssertCalls(expected.calls)
+ 				var recorderEvents []v1.Event
+ 				for _, event := range fakeRecorder.Events {
+@@ -1554,7 +1554,7 @@ func TestEnsureImageExistsWithServiceAccountCoordinates(t *testing.T) {
+ 				ImagePullPolicy: tc.policy,
+ 			}
+ 
+-			_, _, err := puller.EnsureImageExists(tCtx, nil, pod, container.Image, []v1.Secret{}, podSandboxConfig, "", container.ImagePullPolicy)
++			_, _, err := puller.EnsureImageExists(tCtx, nil, pod, container.Image, []v1.Secret{}, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 			require.NoError(t, err)
+ 
+ 			if tc.shouldCallMustAttemptPull {
+@@ -1636,7 +1636,7 @@ func TestEnsureImageExistsWithNodeCredentialsOnly(t *testing.T) {
+ 		ImagePullPolicy: v1.PullIfNotPresent,
+ 	}
+ 
+-	_, _, err := puller.EnsureImageExists(tCtx, nil, pod, container.Image, []v1.Secret{}, podSandboxConfig, "", container.ImagePullPolicy)
++	_, _, err := puller.EnsureImageExists(tCtx, nil, pod, container.Image, []v1.Secret{}, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 	require.NoError(t, err)
+ 
+ 	// Verify that MustAttemptImagePull was called with empty secrets and service accounts
+@@ -1661,3 +1661,12 @@ func ensureExistsMetricForLabels(pullPolicy, imagePresentLocally, pullRequired s
+ 		pullRequired,
+ 	)
+ }
++
++func TestImageAnnotationsReserveVolumePurpose(t *testing.T) {
++	const key = "io.kubernetes.cri.image-volume"
++	pod := map[string]string{key: "tenant-value", "other": "keep"}
++	assert.Equal(t, map[string]string{"other": "keep"}, ImageAnnotations(pod, false))
++	assert.Equal(t, map[string]string{key: "true", "other": "keep"}, ImageAnnotations(pod, true))
++	assert.Equal(t, "tenant-value", pod[key])
++	assert.Nil(t, ImageAnnotations(nil, false))
++}
+diff --git a/pkg/kubelet/images/metrics_test.go b/pkg/kubelet/images/metrics_test.go
+index 8625dc0774c73b9d5162f2e6530a6378b8dbf42d..75e4e58e821e3565f84bdd5efa63610dc78b9c20 100644
+--- a/pkg/kubelet/images/metrics_test.go
++++ b/pkg/kubelet/images/metrics_test.go
+@@ -54,7 +54,7 @@ func TestEnsureImageRequestsMetrics(t *testing.T) {
+ 			puller, _, _, container, _, _ := pullerTestEnv(t, tt, useSerializedEnv, nil)
+ 
+ 			ensureImageRequestsCounter.Reset()
+-			_, _, _ = puller.EnsureImageExists(ctx, &v1.ObjectReference{}, pod, container.Image, tt.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy)
++			_, _, _ = puller.EnsureImageExists(ctx, &v1.ObjectReference{}, pod, container.Image, tt.pullSecrets, podSandboxConfig, "", container.ImagePullPolicy, false)
+ 			if err := metricstestutil.GatherAndCompare(legacyregistry.DefaultGatherer, strings.NewReader(tt.expectedEnsureImageMetrics), "kubelet_image_manager_ensure_image_requests_total"); err != nil {
+ 				t.Fatal(err)
+ 			}
+diff --git a/pkg/kubelet/images/types.go b/pkg/kubelet/images/types.go
+index c37d0a554bc7894e19c01845ba3e37a2727765e3..236365df091a4d3514afd563b3180d57e10fa872 100644
+--- a/pkg/kubelet/images/types.go
++++ b/pkg/kubelet/images/types.go
+@@ -19,6 +19,7 @@ package images
+ import (
+ 	"context"
+ 	"errors"
++	"maps"
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+@@ -48,7 +49,26 @@ var (
+ // Implementations are expected to be thread safe.
+ type ImageManager interface {
+ 	// EnsureImageExists ensures that image specified by `requestedImage` exists.
+-	EnsureImageExists(ctx context.Context, objRef *v1.ObjectReference, pod *v1.Pod, requestedImage string, pullSecrets []v1.Secret, podSandboxConfig *runtimeapi.PodSandboxConfig, podRuntimeHandler string, pullPolicy v1.PullPolicy) (imageRef, message string, err error)
++	EnsureImageExists(ctx context.Context, objRef *v1.ObjectReference, pod *v1.Pod, requestedImage string, pullSecrets []v1.Secret, podSandboxConfig *runtimeapi.PodSandboxConfig, podRuntimeHandler string, pullPolicy v1.PullPolicy, imageVolume bool) (imageRef, message string, err error)
+ 
+ 	// TODO(ronl): consolidating image managing and deleting operation in this interface
+ }
++
++// ImageAnnotations reserves the image-volume purpose for the kubelet. A runtime
++// can use it to select a separate snapshotter for image volume pulls and mounts.
++func ImageAnnotations(podAnnotations map[string]string, imageVolume bool) map[string]string {
++	const purpose = "io.kubernetes.cri.image-volume"
++	if !imageVolume {
++		if _, found := podAnnotations[purpose]; !found {
++			return podAnnotations
++		}
++	}
++	annotations := make(map[string]string, len(podAnnotations)+1)
++	maps.Copy(annotations, podAnnotations)
++	if imageVolume {
++		annotations[purpose] = "true"
++	} else {
++		delete(annotations, purpose)
++	}
++	return annotations
++}
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container.go b/pkg/kubelet/kuberuntime/kuberuntime_container.go
+index 5cc9e6763e91db67d8d7d13ba66862d4589a6dc8..bc33d5c967a835b785ad11e91372f87bd0a0f50b 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container.go
+@@ -214,7 +214,7 @@ func (m *kubeGenericRuntimeManager) startContainer(ctx context.Context, podSandb
+ 	}
+ 
+ 	pullCtx, finish := m.buildImageTrace(ctx, pod, "container", container.Name, container.Image)
+-	imageRef, msg, err := m.imagePuller.EnsureImageExists(pullCtx, ref, pod, container.Image, pullSecrets, podSandboxConfig, podRuntimeHandler, container.ImagePullPolicy)
++	imageRef, msg, err := m.imagePuller.EnsureImageExists(pullCtx, ref, pod, container.Image, pullSecrets, podSandboxConfig, podRuntimeHandler, container.ImagePullPolicy, false)
+ 	finish(imageRef, err)
+ 	if err != nil {
+ 		s, _ := grpcstatus.FromError(err)
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_image_test.go b/pkg/kubelet/kuberuntime/kuberuntime_image_test.go
+index a12456206f70f7169bd82ba4d33197deb3c778e7..28da04b11418c50807090b5f92bbc627655ea88a 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_image_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_image_test.go
+@@ -384,7 +384,7 @@ func TestPullWithSecrets(t *testing.T) {
+ 			&fakePodPullingTimeRecorder{},
+ 		)
+ 
+-		_, _, err = fakeManager.imagePuller.EnsureImageExists(tCtx, nil, makeTestPod("testpod", "testpod-ns", "testpod-uid", []v1.Container{}), test.imageName, test.passedSecrets, podSandboxConfig, "", v1.PullAlways)
++		_, _, err = fakeManager.imagePuller.EnsureImageExists(tCtx, nil, makeTestPod("testpod", "testpod-ns", "testpod-uid", []v1.Container{}), test.imageName, test.passedSecrets, podSandboxConfig, "", v1.PullAlways, false)
+ 		require.NoError(t, err)
+ 		fakeImageService.AssertImagePulledWithAuth(t, &runtimeapi.ImageSpec{Image: test.imageName, Annotations: make(map[string]string)}, test.expectedAuth, description)
+ 	}
+@@ -476,7 +476,7 @@ func TestPullWithSecretsWithError(t *testing.T) {
+ 				&fakePodPullingTimeRecorder{},
+ 			)
+ 
+-			imageRef, _, err := fakeManager.imagePuller.EnsureImageExists(tCtx, nil, makeTestPod("testpod", "testpod-ns", "testpod-uid", []v1.Container{}), test.imageName, test.passedSecrets, podSandboxConfig, "", v1.PullAlways)
++			imageRef, _, err := fakeManager.imagePuller.EnsureImageExists(tCtx, nil, makeTestPod("testpod", "testpod-ns", "testpod-uid", []v1.Container{}), test.imageName, test.passedSecrets, podSandboxConfig, "", v1.PullAlways, false)
+ 			assert.Error(t, err)
+ 			assert.Equal(t, "", imageRef)
+ 
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager.go b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
+index 22b24adf9b620165cbb73e3d52861fe5b1cfd674..a29bb1ed3104863a5041d47d67b63bb872c95f0d 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_manager.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
+@@ -1889,7 +1889,7 @@ func (m *kubeGenericRuntimeManager) SyncPod(ctx context.Context, pod *v1.Pod, po
+ 		}
+ 
+ 		if imageVolumePullResults == nil {
+-			imageVolumePullResults, err = m.getImageVolumes(ctx, pod, podSandboxConfig, pullSecrets)
++			imageVolumePullResults, err = m.getImageVolumes(ctx, pod, podSandboxConfig, pullSecrets, &podContainerChanges)
+ 			if err != nil {
+ 				// Don't start any containers until we have all image volumes.
+ 				logger.Error(err, "Get image volumes for pod failed", "pod", klog.KObj(pod))
+@@ -2034,7 +2034,26 @@ func (m *kubeGenericRuntimeManager) toKubeContainerImageVolumes(ctx context.Cont
+ 	return imageVolumes, nil
+ }
+ 
+-func (m *kubeGenericRuntimeManager) getImageVolumes(ctx context.Context, pod *v1.Pod, podSandboxConfig *runtimeapi.PodSandboxConfig, pullSecrets []v1.Secret) (imageVolumePulls, error) {
++func (p *podActions) startingVolumeMounts(pod *v1.Pod) map[string]bool {
++	mounted := make(map[string]bool)
++	add := func(mounts []v1.VolumeMount) {
++		for _, mount := range mounts {
++			mounted[mount.Name] = true
++		}
++	}
++	for _, i := range p.InitContainersToStart {
++		add(pod.Spec.InitContainers[i].VolumeMounts)
++	}
++	for _, i := range p.EphemeralContainersToStart {
++		add(pod.Spec.EphemeralContainers[i].VolumeMounts)
++	}
++	for _, i := range p.ContainersToStart {
++		add(pod.Spec.Containers[i].VolumeMounts)
++	}
++	return mounted
++}
++
++func (m *kubeGenericRuntimeManager) getImageVolumes(ctx context.Context, pod *v1.Pod, podSandboxConfig *runtimeapi.PodSandboxConfig, pullSecrets []v1.Secret, changes *podActions) (imageVolumePulls, error) {
+ 	logger := klog.FromContext(ctx)
+ 	if !utilfeature.DefaultFeatureGate.Enabled(features.ImageVolume) {
+ 		return nil, nil
+@@ -2047,15 +2066,25 @@ func (m *kubeGenericRuntimeManager) getImageVolumes(ctx context.Context, pod *v1
+ 	}
+ 
+ 	res := make(imageVolumePulls)
++	var mounted map[string]bool
+ 	for _, volume := range pod.Spec.Volumes {
+ 		if volume.Image == nil {
+ 			continue
+ 		}
+ 
++		// Init containers run in separate pod syncs. Resolve only the volumes
++		// used by containers starting in this sync, sharing each result as before.
++		if mounted == nil {
++			mounted = changes.startingVolumeMounts(pod)
++		}
++		if !mounted[volume.Name] {
++			continue
++		}
++
+ 		objectRef, _ := ref.GetReference(legacyscheme.Scheme, pod) // objectRef can be nil, no error check required
+ 		pullCtx, finish := m.buildImageTrace(ctx, pod, "volume", volume.Name, volume.Image.Reference)
+ 		ref, msg, err := m.imagePuller.EnsureImageExists(
+-			pullCtx, objectRef, pod, volume.Image.Reference, pullSecrets, podSandboxConfig, podRuntimeHandler, volume.Image.PullPolicy,
++			pullCtx, objectRef, pod, volume.Image.Reference, pullSecrets, podSandboxConfig, podRuntimeHandler, volume.Image.PullPolicy, true,
+ 		)
+ 		finish(ref, err)
+ 		if err != nil {
+@@ -2069,7 +2098,7 @@ func (m *kubeGenericRuntimeManager) getImageVolumes(ctx context.Context, pod *v1
+ 			Image:              ref,
+ 			UserSpecifiedImage: volume.Image.Reference,
+ 			RuntimeHandler:     podRuntimeHandler,
+-			Annotations:        pod.Annotations,
++			Annotations:        images.ImageAnnotations(pod.Annotations, true),
+ 		}}
+ 	}
+ 
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
+index 96819d81dbda82b8987418dd28b8df492b638de0..1db89d039eb00dc653f7e26f934925694f12ddf5 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
+@@ -4398,6 +4398,24 @@ func TestToKubeContainerImageVolumes(t *testing.T) {
+ 	}
+ }
+ 
++func TestStartingVolumeMounts(t *testing.T) {
++	pod := &v1.Pod{Spec: v1.PodSpec{
++		InitContainers: []v1.Container{
++			{VolumeMounts: []v1.VolumeMount{{Name: "done"}}},
++			{VolumeMounts: []v1.VolumeMount{{Name: "init"}, {Name: "shared"}}},
++		},
++		Containers: []v1.Container{
++			{VolumeMounts: []v1.VolumeMount{{Name: "app"}, {Name: "shared"}}},
++			{VolumeMounts: []v1.VolumeMount{{Name: "later"}}},
++		},
++		EphemeralContainers: []v1.EphemeralContainer{{EphemeralContainerCommon: v1.EphemeralContainerCommon{
++			VolumeMounts: []v1.VolumeMount{{Name: "debug"}},
++		}}},
++	}}
++	changes := podActions{InitContainersToStart: []int{1}, ContainersToStart: []int{0}, EphemeralContainersToStart: []int{0}}
++	assert.Equal(t, map[string]bool{"app": true, "init": true, "debug": true, "shared": true}, changes.startingVolumeMounts(pod))
++}
++
+ func TestGetImageVolumes(t *testing.T) {
+ 	tCtx := ktesting.Init(t)
+ 
+@@ -4410,8 +4428,8 @@ func TestGetImageVolumes(t *testing.T) {
+ 		image1  = "image-1:latest"
+ 		image2  = "image-2:latest"
+ 	)
+-	imageSpec1 := runtimeapi.ImageSpec{Image: image1, UserSpecifiedImage: image1}
+-	imageSpec2 := runtimeapi.ImageSpec{Image: image2, UserSpecifiedImage: image2}
++	imageSpec1 := runtimeapi.ImageSpec{Image: image1, UserSpecifiedImage: image1, Annotations: map[string]string{"io.kubernetes.cri.image-volume": "true"}}
++	imageSpec2 := runtimeapi.ImageSpec{Image: image2, UserSpecifiedImage: image2, Annotations: map[string]string{"io.kubernetes.cri.image-volume": "true"}}
+ 
+ 	podSandboxConfig := &runtimeapi.PodSandboxConfig{
+ 		Metadata: &runtimeapi.PodSandboxMetadata{
+@@ -4458,7 +4476,12 @@ func TestGetImageVolumes(t *testing.T) {
+ 		},
+ 	} {
+ 
+-		imageVolumePulls, err := manager.getImageVolumes(tCtx, tc.pod, podSandboxConfig, nil)
++		tc.pod.Spec.InitContainers = []v1.Container{{Name: "prepare"}}
++		tc.pod.Spec.Containers = []v1.Container{{Name: "app", VolumeMounts: []v1.VolumeMount{{Name: volume1}, {Name: volume2}}}}
++		initPulls, err := manager.getImageVolumes(tCtx, tc.pod, podSandboxConfig, nil, &podActions{InitContainersToStart: []int{0}})
++		require.NoError(t, err)
++		assert.Empty(t, initPulls)
++		imageVolumePulls, err := manager.getImageVolumes(tCtx, tc.pod, podSandboxConfig, nil, &podActions{ContainersToStart: []int{0}})
+ 		if tc.expectedError != nil {
+ 			require.EqualError(t, err, tc.expectedError.Error())
+ 		} else {

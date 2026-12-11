@@ -42,7 +42,8 @@ ARG TARGET_OS \
 RUN --mount=source=patches,target=/run/patches,ro \
   git apply < /run/patches/image-volume-writable.patch && \
   git apply < /run/patches/reflink-unpack.patch && \
-  git apply < /run/patches/build-image-accounting.patch
+  git apply < /run/patches/build-image-accounting.patch && \
+  git apply < /run/patches/image-volume-store.patch
 
 RUN make \
 	VERSION="v${VERSION}+image-volume-writable" \
