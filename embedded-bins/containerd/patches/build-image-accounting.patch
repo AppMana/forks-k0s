@@ -1,5 +1,5 @@
 diff --git a/core/remotes/docker/resolver.go b/core/remotes/docker/resolver.go
-index 45ce4dd59..b37de7aaf 100644
+index 6d3b6e383..fa41066dc 100644
 --- a/core/remotes/docker/resolver.go
 +++ b/core/remotes/docker/resolver.go
 @@ -29,6 +29,10 @@ import (
@@ -13,7 +13,7 @@ index 45ce4dd59..b37de7aaf 100644
  	"time"
  
  	"github.com/containerd/errdefs"
-@@ -674,6 +678,11 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
+@@ -681,6 +685,11 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
  		}
  	}
  
@@ -25,7 +25,7 @@ index 45ce4dd59..b37de7aaf 100644
  	tracing.UpdateHTTPClient(client, tracing.Name("remotes.docker.resolver", "HTTPRequest"))
  
  	resp, err := client.Do(req)
-@@ -684,6 +693,37 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
+@@ -691,6 +700,37 @@ func (r *request) do(ctx context.Context) (*http.Response, error) {
  	return resp, nil
  }
  

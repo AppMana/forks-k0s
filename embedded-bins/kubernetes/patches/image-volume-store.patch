@@ -1,5 +1,5 @@
 diff --git a/pkg/kubelet/images/image_manager.go b/pkg/kubelet/images/image_manager.go
-index fa5a0fe8c552c0c784bfe88fc9b912ba9611231a..31202e4884e1f67814bed522d11203213245dbed 100644
+index fa5a0fe8c55..31202e4884e 100644
 --- a/pkg/kubelet/images/image_manager.go
 +++ b/pkg/kubelet/images/image_manager.go
 @@ -170,7 +170,7 @@ func (m *imageManager) imageNotPresentOnNeverPolicyError(logger klog.Logger, log
@@ -21,7 +21,7 @@ index fa5a0fe8c552c0c784bfe88fc9b912ba9611231a..31202e4884e1f67814bed522d1120321
  			Name:  k,
  			Value: v,
 diff --git a/pkg/kubelet/images/image_manager_test.go b/pkg/kubelet/images/image_manager_test.go
-index a18d89f5e1790d82a1092fbd071da5412e9765f6..85330ffba6e24f5d9916b28d6faa626d29874185 100644
+index a18d89f5e17..85330ffba6e 100644
 --- a/pkg/kubelet/images/image_manager_test.go
 +++ b/pkg/kubelet/images/image_manager_test.go
 @@ -916,7 +916,7 @@ func TestParallelPuller(t *testing.T) {
@@ -137,7 +137,7 @@ index a18d89f5e1790d82a1092fbd071da5412e9765f6..85330ffba6e24f5d9916b28d6faa626d
 +	assert.Nil(t, ImageAnnotations(nil, false))
 +}
 diff --git a/pkg/kubelet/images/metrics_test.go b/pkg/kubelet/images/metrics_test.go
-index 8625dc0774c73b9d5162f2e6530a6378b8dbf42d..75e4e58e821e3565f84bdd5efa63610dc78b9c20 100644
+index 8625dc0774c..75e4e58e821 100644
 --- a/pkg/kubelet/images/metrics_test.go
 +++ b/pkg/kubelet/images/metrics_test.go
 @@ -54,7 +54,7 @@ func TestEnsureImageRequestsMetrics(t *testing.T) {
@@ -150,7 +150,7 @@ index 8625dc0774c73b9d5162f2e6530a6378b8dbf42d..75e4e58e821e3565f84bdd5efa63610d
  				t.Fatal(err)
  			}
 diff --git a/pkg/kubelet/images/types.go b/pkg/kubelet/images/types.go
-index c37d0a554bc7894e19c01845ba3e37a2727765e3..236365df091a4d3514afd563b3180d57e10fa872 100644
+index c37d0a554bc..236365df091 100644
 --- a/pkg/kubelet/images/types.go
 +++ b/pkg/kubelet/images/types.go
 @@ -19,6 +19,7 @@ package images
@@ -190,7 +190,7 @@ index c37d0a554bc7894e19c01845ba3e37a2727765e3..236365df091a4d3514afd563b3180d57
 +	return annotations
 +}
 diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container.go b/pkg/kubelet/kuberuntime/kuberuntime_container.go
-index 5cc9e6763e91db67d8d7d13ba66862d4589a6dc8..bc33d5c967a835b785ad11e91372f87bd0a0f50b 100644
+index 5cc9e6763e9..bc33d5c967a 100644
 --- a/pkg/kubelet/kuberuntime/kuberuntime_container.go
 +++ b/pkg/kubelet/kuberuntime/kuberuntime_container.go
 @@ -214,7 +214,7 @@ func (m *kubeGenericRuntimeManager) startContainer(ctx context.Context, podSandb
@@ -203,7 +203,7 @@ index 5cc9e6763e91db67d8d7d13ba66862d4589a6dc8..bc33d5c967a835b785ad11e91372f87b
  	if err != nil {
  		s, _ := grpcstatus.FromError(err)
 diff --git a/pkg/kubelet/kuberuntime/kuberuntime_image_test.go b/pkg/kubelet/kuberuntime/kuberuntime_image_test.go
-index a12456206f70f7169bd82ba4d33197deb3c778e7..28da04b11418c50807090b5f92bbc627655ea88a 100644
+index a12456206f7..28da04b1141 100644
 --- a/pkg/kubelet/kuberuntime/kuberuntime_image_test.go
 +++ b/pkg/kubelet/kuberuntime/kuberuntime_image_test.go
 @@ -384,7 +384,7 @@ func TestPullWithSecrets(t *testing.T) {
@@ -225,7 +225,7 @@ index a12456206f70f7169bd82ba4d33197deb3c778e7..28da04b11418c50807090b5f92bbc627
  			assert.Equal(t, "", imageRef)
  
 diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager.go b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
-index 22b24adf9b620165cbb73e3d52861fe5b1cfd674..a29bb1ed3104863a5041d47d67b63bb872c95f0d 100644
+index 22b24adf9b6..a29bb1ed310 100644
 --- a/pkg/kubelet/kuberuntime/kuberuntime_manager.go
 +++ b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
 @@ -1889,7 +1889,7 @@ func (m *kubeGenericRuntimeManager) SyncPod(ctx context.Context, pod *v1.Pod, po
@@ -302,7 +302,7 @@ index 22b24adf9b620165cbb73e3d52861fe5b1cfd674..a29bb1ed3104863a5041d47d67b63bb8
  	}
  
 diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
-index 96819d81dbda82b8987418dd28b8df492b638de0..1db89d039eb00dc653f7e26f934925694f12ddf5 100644
+index 96819d81dbd..1db89d039eb 100644
 --- a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
 +++ b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
 @@ -4398,6 +4398,24 @@ func TestToKubeContainerImageVolumes(t *testing.T) {

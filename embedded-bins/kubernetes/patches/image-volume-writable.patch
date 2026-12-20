@@ -42,10 +42,10 @@ index fbe3c4187ea..7a0d97c65ca 100644
  
  	InPlacePodVerticalScaling: {},
 diff --git a/pkg/kubelet/kubelet_pods.go b/pkg/kubelet/kubelet_pods.go
-index 29dc3eaa543..73521d4ef4f 100644
+index 51ddd287747..6c2c3b8b046 100644
 --- a/pkg/kubelet/kubelet_pods.go
 +++ b/pkg/kubelet/kubelet_pods.go
-@@ -407,6 +407,9 @@ func makeMounts(logger klog.Logger, pod *v1.Pod, podDir string, container *v1.Co
+@@ -419,6 +419,9 @@ func makeMounts(logger klog.Logger, pod *v1.Pod, podDir string, container *v1.Co
  		}
  		logger.V(5).Info("Mount has propagation", "pod", klog.KObj(pod), "containerName", container.Name, "volumeMountName", mount.Name, "propagation", propagation)
  		mustMountRO := vol.Mounter.GetAttributes().ReadOnly

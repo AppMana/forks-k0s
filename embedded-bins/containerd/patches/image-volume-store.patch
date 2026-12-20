@@ -387,7 +387,7 @@ index 7b93385b3..082566c12 100644
  		err = mount.UnmountAll(target, 0)
  		if err != nil {
 diff --git a/internal/cri/server/images/image_pull.go b/internal/cri/server/images/image_pull.go
-index 5889f6f16..405c80dfa 100644
+index ec5fad9e3..f145cb3b0 100644
 --- a/internal/cri/server/images/image_pull.go
 +++ b/internal/cri/server/images/image_pull.go
 @@ -113,7 +113,7 @@ func (c *GRPCCRIImageService) PullImage(ctx context.Context, r *runtime.PullImag
@@ -481,7 +481,7 @@ index 9654d206a..abf5174fe 100644
  	GetImage(context.Context, string) (containerd.Image, error)
  	Pull(context.Context, string, ...containerd.RemoteOpt) (containerd.Image, error)
 diff --git a/plugins/cri/images/plugin.go b/plugins/cri/images/plugin.go
-index 8be9b6285..7a465a956 100644
+index 3cfa5f54a..5d1dffa7f 100644
 --- a/plugins/cri/images/plugin.go
 +++ b/plugins/cri/images/plugin.go
 @@ -135,6 +135,15 @@ func init() {
