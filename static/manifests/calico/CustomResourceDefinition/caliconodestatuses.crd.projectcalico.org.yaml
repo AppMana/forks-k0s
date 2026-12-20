@@ -1,5 +1,5 @@
 ---
-# Source: https://github.com/AppMana/forks-calico-windows-ipv6/blob/v3.33.0-appmana.post.8/libcalico-go/config/crd/crd.projectcalico.org_caliconodestatuses.yaml
+# Source: https://github.com/AppMana/forks-calico-windows-ipv6/blob/v3.33.1-appmana.post.1/libcalico-go/config/crd/crd.projectcalico.org_caliconodestatuses.yaml
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
