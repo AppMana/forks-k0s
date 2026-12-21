@@ -20,7 +20,7 @@ RUN if [ ! -z "$(which apt)" ]; then \
 
 ARG VERSION
 WORKDIR /go/src/github.com/containerd/containerd
-RUN git -c advice.detachedHead=false clone --revision refs/tags/v$VERSION --depth=1 https://github.com/containerd/containerd.git .
+RUN git -c advice.detachedHead=false clone --revision refs/tags/v$VERSION --depth=1 https://github.com/AppMana/forks-containerd.git .
 ARG REVISION
 RUN set -eu \
   && if [ -n "$REVISION" ]; then \
@@ -39,14 +39,15 @@ ARG TARGET_OS \
   BUILD_GO_LDFLAGS \
   CONTAINERD_BINS
 
-RUN --mount=source=patches,target=/run/patches,ro \
-  git apply < /run/patches/image-volume-writable.patch && \
-  git apply < /run/patches/reflink-unpack.patch && \
-  git apply < /run/patches/build-image-accounting.patch && \
-  git apply < /run/patches/image-volume-store.patch
-
-RUN make \
-	VERSION="v${VERSION}+image-volume-writable" \
+RUN if [ "$TARGET_OS" = windows ]; then \
+      mkdir -p bin && \
+      go mod download github.com/Microsoft/hcsshim && \
+      shim_dir=$(go list -mod=readonly -m -f '{{if .Replace}}{{.Replace.Dir}}{{else}}{{.Dir}}{{end}}' github.com/Microsoft/hcsshim) && \
+      GOOS=windows CGO_ENABLED=0 go -C "$shim_dir" build -mod=readonly -trimpath -o /go/src/github.com/containerd/containerd/bin/containerd-shim-runhcs-v1.exe ./cmd/containerd-shim-runhcs-v1; \
+    fi && \
+    make \
+	VERSION="v${VERSION}" \
+	REVISION="${REVISION}" \
 	CGO_ENABLED=${BUILD_GO_CGO_ENABLED} \
 	SHIM_CGO_ENABLED=${BUILD_SHIM_GO_CGO_ENABLED} \
 	GO_BUILDTAGS="${BUILD_GO_TAGS}" \
